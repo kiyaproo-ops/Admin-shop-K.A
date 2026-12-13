@@ -41,9 +41,66 @@ async function login(){if(!BL){showPage('setup');return alert('اول اتصال
 async function logout(){try{await BL.UserService.logout()}catch(e){}$('app').classList.add('hidden');$('loginBox').classList.remove('hidden');$('logout').classList.add('hidden')}
 async function refresh(){try{products=await BL.Data.of('Products').find();orders=await BL.Data.of('Orders').find()}catch(e){alert('دریافت اطلاعات ناموفق بود. دسترسی جدول‌ها را در Backendless بررسی کن: '+e.message);products=[];orders=[]}draw()}
 function draw(){$('statProducts').textContent=fa(products.length);$('statOrders').textContent=fa(orders.length);$('statSales').textContent=money(orders.reduce((s,o)=>s+Number(o.total||0),0));$('productRows').innerHTML=products.map(p=>`<tr><td>${p.imageUrl?`<img class="thumb" src="${esc(p.imageUrl)}">`:'📦'}</td><td>${esc(p.name)}</td><td>${esc(p.category)}</td><td>${money(p.price)}</td><td><div class="actions"><button class="btn gray" onclick="editProduct('${p.objectId}')">ویرایش</button><button class="btn red" onclick="deleteProduct('${p.objectId}')">حذف</button></div></td></tr>`).join('')||'<tr><td colspan="5">هنوز محصولی ثبت نشده است.</td></tr>';$('orderRows').innerHTML=orders.map(o=>`<tr><td>${esc(o.customerName)}</td><td>${esc(o.phone)}</td><td>${money(o.total)}</td><td>${esc(o.status||'جدید')}</td><td>${o.createdAt?new Date(o.createdAt).toLocaleDateString('fa-IR'):'-'}</td><td><button class="btn gray" onclick="setDone('${o.objectId}')">تکمیل شد</button></td></tr>`).join('')||'<tr><td colspan="6">سفارشی وجود ندارد.</td></tr>'}
-async function uploadImage(file){if(!file)return null;let safeName=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');return await BL.Files.upload(file,'products/'+Date.now()+'-'+safeName,true)}
-$('productForm').onsubmit=async e=>{e.preventDefault();let id=$('pid').value,old=products.find(p=>p.objectId===id),imageUrl=old?.imageUrl||'';try{if($('pimage').files[0])imageUrl=await uploadImage($('pimage').files[0])}catch(err){return alert('آپلود عکس ناموفق بود: '+err.message)}let p={name:$('pname').value.trim(),category:$('pcat').value.trim()||'متفرقه',price:Number($('pprice').value),stock:Number($('pstock').value||0),description:$('pdesc').value,imageUrl,active:$('pactive').value==='true'};try{if(id){p.objectId=id;await BL.Data.of('Products').save(p)}else await BL.Data.of('Products').save(p);resetForm();await refresh()}catch(err){alert('ذخیره ناموفق: '+err.message)}};
-function editProduct(id){let p=products.find(x=>x.objectId===id);if(!p)return;$('pid').value=p.objectId;$('pname').value=p.name;$('pcat').value=p.category;$('pprice').value=p.price;$('pstock').value=p.stock||0;$('pdesc').value=p.description||'';$('pactive').value=String(p.active!==false);if(p.imageUrl){$('preview').src=p.imageUrl;$('preview').style.display='block'}$('formTitle').textContent='ویرایش محصول';window.scrollTo({top:0,behavior:'smooth'})}
+// Uploads the selected image into the products folder and returns its public URL.
+async function uploadImage(file){
+  if(!file) return '';
+  if(!BL) throw new Error('اتصال Backendless برقرار نیست.');
+  if(!file.type || !file.type.startsWith('image/')) throw new Error('فایل انتخاب‌شده تصویر نیست.');
+  const safeName=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');
+  const uniqueName=Date.now()+'-'+safeName;
+  // Backendless expects the folder path here; the filename comes from the File object.
+  const uploadFile=new File([file],uniqueName,{type:file.type,lastModified:file.lastModified});
+  const result=await BL.Files.upload(uploadFile,'products',true);
+  const url=typeof result==='string' ? result : (result && (result.fileURL || result.url));
+  if(typeof url!=='string' || !/^https?:\/\//i.test(url)){
+    throw new Error('Backendless عکس را آپلود کرد، اما آدرس عمومی معتبر برنگرداند.');
+  }
+  if(url.length>500) throw new Error('آدرس عکس از محدودیت ۵۰۰ کاراکتری imageUrl بیشتر است؛ طول ستون را در Backendless افزایش بده.');
+  return url;
+}
+$('productForm').onsubmit=async e=>{
+  e.preventDefault();
+  if(!BL) return alert('اتصال Backendless برقرار نیست.');
+  const submitButton=$('productForm').querySelector('button[type="submit"]');
+  const id=$('pid').value;
+  const old=products.find(p=>p.objectId===id);
+  let imageUrl=old?.imageUrl||'';
+  submitButton.disabled=true;
+  submitButton.textContent='در حال ذخیره...';
+  try{
+    const selectedFile=$('pimage').files[0];
+    if(selectedFile) imageUrl=await uploadImage(selectedFile);
+    const product={
+      name:$('pname').value.trim(),
+      category:$('pcat').value.trim()||'متفرقه',
+      price:Number($('pprice').value),
+      stock:Number($('pstock').value||0),
+      description:$('pdesc').value,
+      imageUrl:imageUrl,
+      active:$('pactive').value==='true'
+    };
+    if(!product.name) throw new Error('نام محصول را وارد کن.');
+    if(id) product.objectId=id;
+    const saved=await BL.Data.of('Products').save(product);
+    if(imageUrl && saved && saved.imageUrl===undefined){
+      // Some SDK versions return a partial object; reload the table below to verify the stored row.
+    }
+    resetForm();
+    await refresh();
+    const savedProduct=products.find(x=>x.objectId===(saved?.objectId||id));
+    if(imageUrl && savedProduct && !savedProduct.imageUrl){
+      alert('محصول ذخیره شد، اما imageUrl در پاسخ جدول خالی است. ستون imageUrl را از نظر نوع STRING و دسترسی بررسی می‌کنیم.');
+    } else {
+      alert('محصول با موفقیت ذخیره شد.');
+    }
+  }catch(err){
+    alert('ذخیره محصول ناموفق بود: '+(err.message||err));
+  }finally{
+    submitButton.disabled=false;
+    submitButton.textContent='ذخیره محصول';
+  }
+};
+function editProduct(id){let p=products.find(x=>x.objectId===id);if(!p)return;$('pimage').value='';$('preview').style.display='none';$('pid').value=p.objectId;$('pname').value=p.name;$('pcat').value=p.category;$('pprice').value=p.price;$('pstock').value=p.stock||0;$('pdesc').value=p.description||'';$('pactive').value=String(p.active!==false);if(p.imageUrl){$('preview').src=p.imageUrl;$('preview').style.display='block'}$('formTitle').textContent='ویرایش محصول';window.scrollTo({top:0,behavior:'smooth'})}
 async function deleteProduct(id){if(!confirm('محصول حذف شود؟'))return;try{await BL.Data.of('Products').remove({objectId:id});await refresh()}catch(e){alert(e.message)}}
 async function setDone(id){let o=orders.find(x=>x.objectId===id);if(!o)return;o.status='تکمیل شد';try{await BL.Data.of('Orders').save(o);await refresh()}catch(e){alert(e.message)}}
 function resetForm(){$('productForm').reset();$('pid').value='';$('pstock').value=0;$('preview').style.display='none';$('formTitle').textContent='افزودن محصول'}
